@@ -16,6 +16,9 @@
 #include <QtCore/QtMath>
 #include <QtWidgets/QApplication>
 
+#include <algorithm>
+#include <cmath>
+
 namespace Ui {
 namespace {
 
@@ -383,8 +386,34 @@ ElasticScroll::ElasticScroll(
 , _movement(Movement::None) {
 	setAttribute(Qt::WA_AcceptTouchEvents);
 
+	_smoothWheelTicker.init([=](crl::time now) {
+		const auto elapsed = _smoothWheelLast
+			? (now - _smoothWheelLast)
+			: crl::time(16);
+		_smoothWheelLast = now;
+		const auto step = 1. - std::exp(-float64(std::clamp(
+			elapsed,
+			crl::time(1),
+			crl::time(64))) / 60.);
+		const auto goal = willScrollTo(base::SafeRound(_smoothWheelTarget));
+		_smoothWheelPosition += (goal - _smoothWheelPosition) * step;
+		const auto done = std::abs(goal - _smoothWheelPosition) < 0.4;
+		if (done) {
+			_smoothWheelPosition = goal;
+			_smoothWheelTarget = goal;
+		}
+		_applyingSmoothWheel = true;
+		tryScrollTo(done ? goal : base::SafeRound(_smoothWheelPosition));
+		_applyingSmoothWheel = false;
+		if (done) {
+			_smoothWheelLast = 0;
+		}
+		return !done;
+	});
+
 	_bar->visibleFromDragged(
 	) | rpl::on_next([=](int from) {
+		stopSmoothWheel();
 		tryScrollTo(from, false);
 	}, _bar->lifetime());
 }
@@ -855,6 +884,9 @@ bool ElasticScroll::handleWheelEvent(
 	const auto touch = (source != WheelSource::Wheel);
 	const auto exact = (source == WheelSource::ExactTouch);
 	const auto phase = e->phase();
+	if (phase != Qt::NoScrollPhase) {
+		stopSmoothWheel();
+	}
 	auto ownAxisLocked = false;
 	if (_wheelDirectionLocked || _crossAxisWheelProcess) {
 		const auto lockDelta = exact
@@ -922,7 +954,7 @@ bool ElasticScroll::handleWheelEvent(
 			if (!weak) {
 				return true;
 			}
-			tryScrollTo(_state.visibleFrom + delta);
+			startSmoothWheel(delta);
 			_movement = Movement::None;
 		} else if (!_overscrollReturnAnimation.animating()) {
 			overscrollReturn();
@@ -1181,6 +1213,7 @@ bool ElasticScroll::filterOutTouchEvent(QEvent *e) {
 }
 
 void ElasticScroll::handleTouchEvent(QTouchEvent *e) {
+	stopSmoothWheel();
 	if (!e->touchPoints().isEmpty()) {
 		_touchPreviousPosition = _touchPosition;
 		_touchPosition = e->touchPoints().cbegin()->screenPos().toPoint();
@@ -1523,6 +1556,25 @@ void ElasticScroll::tryScrollTo(int position, bool synthMouseMove) {
 	applyScrollTo(willScrollTo(position), synthMouseMove);
 }
 
+void ElasticScroll::startSmoothWheel(int delta) {
+	if (_smoothWheelTicker.animating()) {
+		_smoothWheelTarget += delta;
+		return;
+	}
+	_smoothWheelPosition = _state.visibleFrom;
+	_smoothWheelTarget = _smoothWheelPosition + delta;
+	_smoothWheelLast = 0;
+	_smoothWheelTicker.start();
+}
+
+void ElasticScroll::stopSmoothWheel() {
+	if (_applyingSmoothWheel) {
+		return;
+	}
+	_smoothWheelTicker.stop();
+	_smoothWheelLast = 0;
+}
+
 void ElasticScroll::sendWheelEvent(
 		Qt::ScrollPhase phase,
 		QPoint delta,
@@ -1677,6 +1729,7 @@ int ElasticScroll::computeScrollToY(int toTop, int toBottom) {
 }
 
 void ElasticScroll::scrollTo(int toFrom, int toTill) {
+	stopSmoothWheel();
 	if (const auto inner = _widget.data()) {
 		SendPendingMoveResizeEvents(inner);
 	}

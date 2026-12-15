@@ -286,6 +286,8 @@ private:
 	void setState(ScrollState state);
 	[[nodiscard]] int willScrollTo(int position) const;
 	void tryScrollTo(int position, bool synthMouseMove = true);
+	void startSmoothWheel(int delta);
+	void stopSmoothWheel();
 	void applyScrollTo(int position, bool synthMouseMove = true);
 	void applyOverscroll(int overscroll);
 	[[nodiscard]] std::optional<int> lookupOverscrollPinnedEdge() const;
@@ -388,6 +390,11 @@ private:
 	Fn<bool()> _bottomContentRequest;
 	std::optional<QColor> _overscrollBg;
 	Ui::Animations::Simple _overscrollReturnAnimation;
+	Ui::Animations::Basic _smoothWheelTicker;
+	float64 _smoothWheelPosition = 0.;
+	float64 _smoothWheelTarget = 0.;
+	crl::time _smoothWheelLast = 0;
+	bool _applyingSmoothWheel = false;
 	rpl::variable<Position> _position;
 	rpl::variable<Movement> _movement;
 

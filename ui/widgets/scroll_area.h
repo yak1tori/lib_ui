@@ -181,6 +181,7 @@ public:
 	void disableScroll(bool dis);
 	void scrolled();
 	void innerResized();
+	void stopSmoothScroll();
 
 	void setCustomWheelProcess(Fn<bool(not_null<QWheelEvent*>)> process) {
 		_customWheelProcess = std::move(process);
@@ -234,6 +235,9 @@ private:
 	bool touchScroll(const QPoint &delta);
 	void touchScrollUpdated(const QPoint &screenPos);
 
+	bool handleSmoothWheel(QWheelEvent *e);
+	void smoothBars(int toV, int toH);
+
 	void touchResetSpeed();
 	void touchUpdateSpeed();
 	void touchDeaccelerate(int32 elapsed);
@@ -269,6 +273,14 @@ private:
 	ScrollDirectionLock _wheelDirectionLock;
 	bool _wheelDirectionLocked = false;
 	bool _widgetAcceptsTouch = false;
+
+	Animations::Basic _smoothScrollTicker;
+	float64 _smoothScrollV = 0.;
+	float64 _smoothScrollH = 0.;
+	int _smoothScrollTargetV = 0;
+	int _smoothScrollTargetH = 0;
+	crl::time _smoothScrollLast = 0;
+	bool _applyingSmoothScroll = false;
 
 	object_ptr<QWidget> _widget = { nullptr };
 

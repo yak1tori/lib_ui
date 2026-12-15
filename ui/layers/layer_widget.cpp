@@ -7,6 +7,7 @@
 #include "ui/layers/layer_widget.h"
 
 #include "ui/cached_special_layer_shadow_corners.h"
+#include "ui/effects/blur_image.h"
 #include "ui/layers/box_layer_widget.h"
 #include "ui/widgets/shadow.h"
 #include "ui/image/image_prepare.h"
@@ -63,6 +64,7 @@ private:
 	void animationCallback();
 
 	QPixmap _bodyCache;
+	QPixmap _bodyBlur;
 	QPixmap _mainMenuCache;
 	int _mainMenuCacheWidth = 0;
 	QPixmap _specialLayerCache;
@@ -94,19 +96,24 @@ void LayerStackWidget::BackgroundWidget::setCacheImages(
 		QPixmap &&mainMenuCache,
 		QPixmap &&specialLayerCache,
 		QPixmap &&layerCache) {
-	_bodyCache = std::move(bodyCache);
+	// a null cache means "keep the current one", wiping it drops the blur
+	if (!bodyCache.isNull()) {
+		_bodyCache = std::move(bodyCache);
+		_bodyBlur = Ui::BlurPixmap(_bodyCache, style::ConvertScale(14));
+	}
 	_mainMenuCache = std::move(mainMenuCache);
 	_specialLayerCache = std::move(specialLayerCache);
 	_layerCache = std::move(layerCache);
 	_specialLayerCacheBox = _specialLayerBox;
 	_layerCacheBox = _layerBox;
 	_repaintIssued = false;
-	setAttribute(Qt::WA_OpaquePaintEvent, !_bodyCache.isNull());
+	setAttribute(Qt::WA_OpaquePaintEvent, false);
 }
 
 void LayerStackWidget::BackgroundWidget::removeBodyCache() {
 	if (hasBodyCache()) {
 		_bodyCache = {};
+		_bodyBlur = {};
 		setAttribute(Qt::WA_OpaquePaintEvent, false);
 	}
 }
@@ -118,7 +125,8 @@ bool LayerStackWidget::BackgroundWidget::hasBodyCache() const {
 void LayerStackWidget::BackgroundWidget::refreshBodyCache(
 		QPixmap &&bodyCache) {
 	_bodyCache = std::move(bodyCache);
-	setAttribute(Qt::WA_OpaquePaintEvent, !_bodyCache.isNull());
+	_bodyBlur = Ui::BlurPixmap(_bodyCache, style::ConvertScale(14));
+	setAttribute(Qt::WA_OpaquePaintEvent, false);
 }
 
 void LayerStackWidget::BackgroundWidget::startAnimation(
@@ -162,7 +170,9 @@ void LayerStackWidget::BackgroundWidget::checkIfDone() {
 	}
 	_wasAnimating = false;
 	_mainMenuCache = _specialLayerCache = _layerCache = QPixmap();
-	removeBodyCache();
+	if (!isShown()) {
+		removeBodyCache();
+	}
 	if (_doneCallback) {
 		_doneCallback();
 	}
@@ -219,7 +229,7 @@ void LayerStackWidget::BackgroundWidget::checkWasShown(bool wasShown) {
 			wasShown ? 1. : 0.,
 			wasShown ? 0. : 1.,
 			_duration,
-			wasShown ? anim::linear : anim::easeOutCirc);
+			wasShown ? anim::easeOutCubic : anim::easeOutCirc);
 	}
 }
 
@@ -238,8 +248,11 @@ void LayerStackWidget::BackgroundWidget::paintEvent(QPaintEvent *e) {
 		crl::on_main(this, [=] { checkIfDone(); });
 	});
 
-	if (!_bodyCache.isNull()) {
-		p.drawPixmap(0, 0, _bodyCache);
+	auto bgOpacity = _a_shown.value(isShown() ? 1. : 0.);
+	auto specialLayerOpacity = _a_specialLayerShown.value(_specialLayerShown ? 1. : 0.);
+	auto layerOpacity = _a_layerShown.value(_layerShown ? 1. : 0.);
+	if (bgOpacity == 0.) {
+		return;
 	}
 
 	auto specialLayerBox = _specialLayerCache.isNull() ? _specialLayerBox : _specialLayerCacheBox;
@@ -256,11 +269,10 @@ void LayerStackWidget::BackgroundWidget::paintEvent(QPaintEvent *e) {
 			layerBox.moveLeft(layerBox.left() + mainMenuRight / 2);
 		}
 	}
-	auto bgOpacity = _a_shown.value(isShown() ? 1. : 0.);
-	auto specialLayerOpacity = _a_specialLayerShown.value(_specialLayerShown ? 1. : 0.);
-	auto layerOpacity = _a_layerShown.value(_layerShown ? 1. : 0.);
-	if (bgOpacity == 0.) {
-		return;
+
+	if (!_bodyCache.isNull()) {
+		p.setOpacity(bgOpacity);
+		p.drawPixmap(0, 0, _bodyBlur.isNull() ? _bodyCache : _bodyBlur);
 	}
 
 	p.setOpacity(bgOpacity);
@@ -582,14 +594,16 @@ void LayerStackWidget::setCacheImages() {
 	if (isAncestorOf(window()->focusWidget())) {
 		setFocus();
 	}
-	if (_mainMenu) {
-		removeBodyCache();
+	// a cache kept from a previous layer goes stale as soon as the body changes
+	if (_mainMenu || _specialLayer || currentLayer()) {
 		hideChildren();
 		bodyCache = Ui::GrabWidget(parentWidget());
 		showChildren();
+	}
+	if (_mainMenu) {
 		mainMenuCache = Ui::Shadow::grab(_mainMenu, st::boxRoundShadow, RectPart::Right);
 	}
-	setAttribute(Qt::WA_OpaquePaintEvent, !bodyCache.isNull());
+	setAttribute(Qt::WA_OpaquePaintEvent, false);
 	updateLayerBoxes();
 	_background->setCacheImages(std::move(bodyCache), std::move(mainMenuCache), std::move(specialLayerCache), std::move(layerCache));
 }
@@ -749,6 +763,15 @@ void LayerStackWidget::resizeEvent(QResizeEvent *e) {
 		}
 	}
 	updateLayerBoxes();
+	if (_background->hasBodyCache() && !isHidden()) {
+		crl::on_main(this, [=] {
+			removeBodyCache();
+			hideChildren();
+			auto cache = Ui::GrabWidget(parentWidget());
+			showChildren();
+			_background->refreshBodyCache(std::move(cache));
+		});
+	}
 }
 
 void LayerStackWidget::prepareForAnimation() {

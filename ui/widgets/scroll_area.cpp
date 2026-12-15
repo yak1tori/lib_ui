@@ -18,6 +18,9 @@
 #include <QtGui/QScreen>
 #include <QtGui/QWindow>
 
+#include <algorithm>
+#include <cmath>
+
 namespace Ui {
 
 int ComputeScrollTo(
@@ -366,6 +369,7 @@ void ScrollBar::mousePressEvent(QMouseEvent *e) {
 
 	_dragStart = e->globalPos();
 	area()->setMovingByScrollBar(true);
+	area()->stopSmoothScroll();
 	setMoving(true);
 	if (_overbar) {
 		_startFrom = _connected->value();
@@ -436,6 +440,36 @@ ScrollArea::ScrollArea(
 
 	_horizontalValue = horizontalScrollBar()->value();
 	_verticalValue = verticalScrollBar()->value();
+
+	_smoothScrollTicker.init([=](crl::time now) {
+		const auto elapsed = _smoothScrollLast
+			? (now - _smoothScrollLast)
+			: crl::time(16);
+		_smoothScrollLast = now;
+		const auto step = 1. - std::exp(-float64(std::clamp(
+			elapsed,
+			crl::time(1),
+			crl::time(64))) / 60.);
+		auto done = true;
+		_applyingSmoothScroll = true;
+		const auto apply = [&](QScrollBar *bar, float64 &value, int target) {
+			value += (target - value) * step;
+			if (std::abs(target - value) < 0.4) {
+				value = target;
+			} else {
+				done = false;
+			}
+			bar->setValue(base::SafeRound(value));
+		};
+		apply(verticalScrollBar(), _smoothScrollV, _smoothScrollTargetV);
+		apply(horizontalScrollBar(), _smoothScrollH, _smoothScrollTargetH);
+		_applyingSmoothScroll = false;
+		if (done) {
+			_smoothScrollLast = 0;
+			return false;
+		}
+		return true;
+	});
 
 	if (_touchEnabled) {
 		viewport()->setAttribute(Qt::WA_AcceptTouchEvents);
@@ -647,8 +681,70 @@ bool ScrollArea::viewportEvent(QEvent *e) {
 						phase);
 			}
 		}
+		if (handleSmoothWheel(ev)) {
+			return true;
+		}
 	}
 	return QScrollArea::viewportEvent(e);
+}
+
+bool ScrollArea::handleSmoothWheel(QWheelEvent *e) {
+	if (_disabled
+		|| e->phase() != Qt::NoScrollPhase
+		|| !e->pixelDelta().isNull()
+		|| e->modifiers().testFlag(Qt::ControlModifier)) {
+		stopSmoothScroll();
+		return false;
+	}
+const auto verticalBar = verticalScrollBar();
+	const auto horizontalBar = horizontalScrollBar();
+	const auto wasV = verticalBar->value();
+	const auto wasH = horizontalBar->value();
+	QScrollArea::viewportEvent(e);
+	const auto toV = verticalBar->value();
+	const auto toH = horizontalBar->value();
+	if (toV == wasV && toH == wasH) {
+		return false;
+	}
+	verticalBar->setValue(wasV);
+	horizontalBar->setValue(wasH);
+	e->accept();
+	smoothBars(
+		_smoothScrollTicker.animating()
+			? (_smoothScrollTargetV + toV - wasV)
+			: toV,
+		_smoothScrollTicker.animating()
+			? (_smoothScrollTargetH + toH - wasH)
+			: toH);
+	return true;
+}
+
+void ScrollArea::smoothBars(int toV, int toH) {
+	const auto verticalBar = verticalScrollBar();
+	const auto horizontalBar = horizontalScrollBar();
+	_smoothScrollTargetV = std::clamp(
+		toV,
+		verticalBar->minimum(),
+		verticalBar->maximum());
+	_smoothScrollTargetH = std::clamp(
+		toH,
+		horizontalBar->minimum(),
+		horizontalBar->maximum());
+	if (_smoothScrollTicker.animating()) {
+		return;
+	}
+	_smoothScrollV = verticalBar->value();
+	_smoothScrollH = horizontalBar->value();
+	_smoothScrollLast = 0;
+	_smoothScrollTicker.start();
+}
+
+void ScrollArea::stopSmoothScroll() {
+	if (_applyingSmoothScroll) {
+		return;
+	}
+	_smoothScrollTicker.stop();
+	_smoothScrollLast = 0;
 }
 
 bool ScrollArea::filterOutTouchEvent(QEvent *e) {
@@ -671,6 +767,7 @@ bool ScrollArea::filterOutTouchEvent(QEvent *e) {
 }
 
 void ScrollArea::touchEvent(QTouchEvent *e) {
+	stopSmoothScroll();
 	if (!e->touchPoints().isEmpty()) {
 		_touchPrevPos = _touchPos;
 		_touchPos = e->touchPoints().cbegin()->screenPos().toPoint();
@@ -905,10 +1002,12 @@ int ScrollArea::computeScrollToY(int toTop, int toBottom) {
 }
 
 void ScrollArea::scrollToX(int toLeft, int toRight) {
+	stopSmoothScroll();
 	horizontalScrollBar()->setValue(computeScrollToX(toLeft, toRight));
 }
 
 void ScrollArea::scrollToY(int toTop, int toBottom) {
+	stopSmoothScroll();
 	verticalScrollBar()->setValue(computeScrollToY(toTop, toBottom));
 }
 

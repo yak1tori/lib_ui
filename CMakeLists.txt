@@ -50,6 +50,8 @@ PRIVATE
     ui/effects/animation_value_f.h
     ui/effects/animations.cpp
     ui/effects/animations.h
+    ui/effects/blur_image.cpp
+    ui/effects/blur_image.h
     ui/effects/cross_animation.cpp
     ui/effects/cross_animation.h
     ui/effects/cross_line.cpp
